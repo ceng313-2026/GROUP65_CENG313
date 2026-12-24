@@ -168,3 +168,28 @@ ALL_BASELINES = {
     "feature_lr": FeatureDiffLR,
     "tfidf_lr": TfidfDiffLR,
 }
+
+
+# ----------------------------------------------------------------------------
+# Assignment 2: language-model based models
+# The pair DataFrame must already contain the LM columns
+# (see src.utils.attach_text_scores), e.g. lm_mean_logprob_1 / lm_mean_logprob_2.
+# ----------------------------------------------------------------------------
+class PerplexityRule:
+    """No training: the text that the language model finds more natural is real.
+
+    An empty text cannot be scored (NaN); it is treated as the least natural one.
+    """
+
+    name = "Rule: lower perplexity (GPT-2)"
+
+    def __init__(self, column: str = "lm_mean_logprob"):
+        self.column = column
+
+    def fit(self, df):
+        return self
+
+    def predict(self, df):
+        s1 = df[f"{self.column}_1"].fillna(-np.inf).values
+        s2 = df[f"{self.column}_2"].fillna(-np.inf).values
+        return np.where(s1 >= s2, 1, 2)
