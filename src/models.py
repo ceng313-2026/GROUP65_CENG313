@@ -119,17 +119,23 @@ class TfidfDiffLR:
 
     name = "LogReg on TF-IDF char n-gram differences"
 
-    def __init__(self, C: float = 5.0, analyzer: str = "char_wb", ngram_range=(2, 4)):
+    def __init__(self, C: float = 5.0, analyzer: str = "char_wb", ngram_range=(2, 4),
+                 extra_texts=None):
         self.vectorizer = TfidfVectorizer(
             analyzer=analyzer, ngram_range=ngram_range, min_df=2, sublinear_tf=True
         )
         self.clf = LogisticRegression(C=C, max_iter=5000)
+        # Assignment 2: optional unlabeled texts (e.g. the test set) used only to build
+        # the TF-IDF vocabulary and IDF weights -- their labels are never used.
+        self.extra_texts = extra_texts
 
     def _diff(self, df):
         return self.vectorizer.transform(df["text_1"]) - self.vectorizer.transform(df["text_2"])
 
     def fit(self, df):
         corpus = pd.concat([df["text_1"], df["text_2"]])
+        if self.extra_texts is not None:
+            corpus = pd.concat([corpus, pd.Series(list(self.extra_texts))])
         self.vectorizer.fit(corpus)
         X = self._diff(df)
         y = get_target(df)
@@ -193,3 +199,53 @@ class PerplexityRule:
         s1 = df[f"{self.column}_1"].fillna(-np.inf).values
         s2 = df[f"{self.column}_2"].fillna(-np.inf).values
         return np.where(s1 >= s2, 1, 2)
+
+
+class SelfTrainingTfidf:
+    """TF-IDF-diff LogReg that also learns from the *unlabeled* test pairs (self-training).
+
+    1. Build the TF-IDF vocabulary from the training texts **and** the unlabeled texts,
+       so n-grams that only appear in the test set get a representation.
+    2. Train on the labeled pairs.
+    3. Predict the unlabeled pairs; keep the most confident fraction (`keep`) and add them
+       to the training data with their predicted label ("pseudo-labels").
+    4. Retrain; repeat for `rounds` rounds (pseudo-labels are re-predicted every round).
+
+    The test labels are never used -- only the test *texts*, which every participant has.
+    """
+
+    name = "Self-training TF-IDF LogReg (+ unlabeled test pairs)"
+
+    def __init__(self, unlabeled: pd.DataFrame, rounds: int = 2, keep: float = 0.5, C: float = 5.0):
+        self.unlabeled, self.rounds, self.keep, self.C = unlabeled, rounds, keep, C
+        self.vectorizer = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4),
+                                          min_df=2, sublinear_tf=True)
+
+    def _diff(self, df):
+        return self.vectorizer.transform(df["text_1"]) - self.vectorizer.transform(df["text_2"])
+
+    def _train(self, X, y):
+        from scipy.sparse import vstack
+        return LogisticRegression(C=self.C, max_iter=5000).fit(vstack([X, -X]), np.concatenate([y, 1 - y]))
+
+    def fit(self, df):
+        from scipy.sparse import vstack
+        u = self.unlabeled
+        self.vectorizer.fit(pd.concat([df["text_1"], df["text_2"], u["text_1"], u["text_2"]]))
+        X, y = self._diff(df), get_target(df)
+        Xu = self._diff(u)
+        self.clf = self._train(X, y)
+        self.n_pseudo_ = 0
+        for _ in range(self.rounds):
+            p = self.clf.predict_proba(Xu)[:, 1]
+            margin = np.abs(p - 0.5)
+            sel = margin >= np.quantile(margin, 1 - self.keep)
+            self.clf = self._train(vstack([X, Xu[sel]]), np.concatenate([y, (p[sel] >= 0.5).astype(int)]))
+            self.n_pseudo_ = int(sel.sum())
+        return self
+
+    def predict_proba_first(self, df):
+        return self.clf.predict_proba(self._diff(df))[:, 1]
+
+    def predict(self, df):
+        return _to_real_id(self.predict_proba_first(df))
