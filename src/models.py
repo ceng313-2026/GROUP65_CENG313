@@ -249,3 +249,59 @@ class SelfTrainingTfidf:
 
     def predict(self, df):
         return _to_real_id(self.predict_proba_first(df))
+
+
+class WordDiffLR:
+    """Logistic regression on the word-level difference features (src.utils.word_diff_table)."""
+
+    name = "Word-diff LogReg"
+
+    def __init__(self, counts, C: float = 0.5):
+        from .utils import DIFF_FEATURES
+        self.counts, self.cols = counts, DIFF_FEATURES
+        self.model = make_pipeline(StandardScaler(), LogisticRegression(C=C, max_iter=2000))
+
+    def _X(self, df):
+        from .utils import word_diff_table
+        return word_diff_table(df, self.counts)[self.cols].values
+
+    def fit(self, df):
+        X, y = self._X(df), get_target(df)
+        self.model.fit(np.vstack([X, -X]), np.concatenate([y, 1 - y]))
+        return self
+
+    def predict_proba_first(self, df):
+        return self.model.predict_proba(self._X(df))[:, 1]
+
+    def predict(self, df):
+        return _to_real_id(self.predict_proba_first(df))
+
+
+class GatedModel:
+    """Use TF-IDF (+ test vocabulary) everywhere, but for near-copy pairs
+    (word similarity above `threshold`) average it with the word-diff model.
+
+    Motivation: TF-IDF is almost perfect on pairs whose texts are clearly different,
+    but weak on pairs where the fake is a light paraphrase of the real text.
+    """
+
+    name = "Gated: TF-IDF + word-diff on near-copies"
+
+    def __init__(self, extra_texts, counts, threshold: float = 0.5, weight: float = 0.5):
+        self.extra_texts, self.counts = extra_texts, counts
+        self.threshold, self.weight = threshold, weight
+
+    def fit(self, df):
+        self.tfidf = TfidfDiffLR(extra_texts=self.extra_texts).fit(df)
+        self.diff = WordDiffLR(self.counts).fit(df)
+        return self
+
+    def predict_proba_first(self, df):
+        from .utils import word_diff_table
+        p_t = self.tfidf.predict_proba_first(df)
+        p_d = self.diff.predict_proba_first(df)
+        near = word_diff_table(df, self.counts)["sim"].values > self.threshold
+        return np.where(near, (1 - self.weight) * p_t + self.weight * p_d, p_t)
+
+    def predict(self, df):
+        return _to_real_id(self.predict_proba_first(df))

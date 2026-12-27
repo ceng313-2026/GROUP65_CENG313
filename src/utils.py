@@ -162,3 +162,68 @@ def attach_text_scores(df: pd.DataFrame, scores: pd.DataFrame, split: str,
         part = s[s["file"] == k][["id", *columns]].rename(columns={c: f"{c}_{k}" for c in columns})
         out = out.merge(part, on="id", how="left")
     return out
+
+
+# ----------------------------------------------------------------------------
+# Assignment 2: word-level difference ("diff") features for near-copy pairs
+# ----------------------------------------------------------------------------
+import difflib
+from collections import Counter
+
+DIFF_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z'\-]*|\d[\d.,]*")
+_BRITISH_RE = re.compile(r"(?:[^aeiou]re|our|ise|ised|ising|isation|yse|lled|lling)$")
+DIFF_FEATURES = ["n", "wlen", "cap", "acr", "dig", "rare", "logf", "brit"]
+_diff_cache: dict = {}
+
+
+def corpus_word_counts(texts) -> Counter:
+    """Lower-cased word counts over a corpus (used to tell common words from rare ones)."""
+    return Counter(w.lower() for t in texts for w in DIFF_TOKEN_RE.findall(t))
+
+
+def _side_features(words, counts: Counter, total: int) -> dict:
+    """Statistics of the words that appear only on one side of a pair."""
+    if not words:
+        return dict.fromkeys(DIFF_FEATURES, 0.0)
+    lw = [w.lower() for w in words]
+    logf = np.array([np.log((counts[w] + 1) / total) for w in lw])
+    long_words = [w for w in lw if len(w) > 4]
+    return {
+        "n": np.log1p(len(words)),                                         # how much was changed
+        "wlen": float(np.mean([len(w) for w in words])),                    # word length
+        "cap": float(np.mean([w[0].isupper() for w in words])),             # names / proper nouns
+        "acr": float(np.mean([len(w) >= 2 and w.isupper() for w in words])),  # acronyms (AO, VLT)
+        "dig": float(np.mean([any(c.isdigit() for c in w) for w in words])),  # numbers
+        "rare": float(np.mean(logf < np.log(3 / total))),                   # words seen < 3 times in the corpus
+        "logf": float(logf.mean()),                                         # average word frequency (log)
+        "brit": float(np.mean([bool(_BRITISH_RE.search(w)) for w in long_words])) if long_words else 0.0,
+    }
+
+
+def word_diff_features(text_a: str, text_b: str, counts: Counter) -> dict:
+    """Align two texts word by word and describe only the parts that differ.
+
+    Returns `sim` (share of matching words, 0..1) and, for every statistic in
+    DIFF_FEATURES, the value for text_a's changed words minus text_b's changed words.
+    """
+    key = (text_a, text_b)
+    if key in _diff_cache:
+        return _diff_cache[key]
+    A, B = DIFF_TOKEN_RE.findall(text_a), DIFF_TOKEN_RE.findall(text_b)
+    sm = difflib.SequenceMatcher(None, [w.lower() for w in A], [w.lower() for w in B], autojunk=False)
+    only_a, only_b = [], []
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op != "equal":
+            only_a += A[i1:i2]
+            only_b += B[j1:j2]
+    total = max(sum(counts.values()), 1)
+    fa, fb = _side_features(only_a, counts, total), _side_features(only_b, counts, total)
+    out = {k: fa[k] - fb[k] for k in DIFF_FEATURES}
+    out["sim"] = sm.ratio() if (A and B) else 0.0
+    _diff_cache[key] = out
+    return out
+
+
+def word_diff_table(df: pd.DataFrame, counts: Counter) -> pd.DataFrame:
+    return pd.DataFrame([word_diff_features(a, b, counts) for a, b in zip(df["text_1"], df["text_2"])],
+                        index=df.index)
