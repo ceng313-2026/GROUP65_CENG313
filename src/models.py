@@ -305,3 +305,70 @@ class GatedModel:
 
     def predict(self, df):
         return _to_real_id(self.predict_proba_first(df))
+
+
+# ----------------------------------------------------------------------------
+# Assignment 2: embedding-based models
+# The pair DataFrame must carry the embeddings as columns "emb_1" / "emb_2"
+# (one numpy vector per row), see the notebook.
+# ----------------------------------------------------------------------------
+def _emb(df, k):
+    return np.stack(df[f"emb_{k}"].values)
+
+
+class CentroidRule:
+    """No training on labels: the text whose meaning is closer to the "typical" text of the
+    corpus (the mean embedding of all texts, train and test) is predicted as real.
+
+    Off-topic fakes (dinosaurs, children's stories ...) should be far from the centroid.
+    """
+
+    name = "Rule: closer to corpus centroid (embeddings)"
+
+    def __init__(self, centroid):
+        self.c = centroid / np.linalg.norm(centroid)
+
+    def fit(self, df):
+        return self
+
+    def predict(self, df):
+        return np.where(_emb(df, 1) @ self.c >= _emb(df, 2) @ self.c, 1, 2)
+
+
+class EmbDiffLR:
+    """Logistic regression on the difference of the two embeddings (strongly regularised)."""
+
+    name = "Embedding-diff LogReg"
+
+    def __init__(self, C: float = 0.1):
+        self.clf = LogisticRegression(C=C, max_iter=5000)
+
+    def fit(self, df):
+        X, y = _emb(df, 1) - _emb(df, 2), get_target(df)
+        self.clf.fit(np.vstack([X, -X]), np.concatenate([y, 1 - y]))
+        return self
+
+    def predict_proba_first(self, df):
+        return self.clf.predict_proba(_emb(df, 1) - _emb(df, 2))[:, 1]
+
+    def predict(self, df):
+        return _to_real_id(self.predict_proba_first(df))
+
+
+class AverageModel:
+    """Average the predicted probabilities of several models (soft voting)."""
+
+    def __init__(self, makers, weights=None, name="Average"):
+        self.makers, self.weights, self.name = makers, weights, name
+
+    def fit(self, df):
+        self.models = [m().fit(df) for m in self.makers]
+        return self
+
+    def predict_proba_first(self, df):
+        P = np.stack([m.predict_proba_first(df) for m in self.models])
+        w = np.ones(len(P)) if self.weights is None else np.asarray(self.weights, float)
+        return (w[:, None] * P).sum(0) / w.sum()
+
+    def predict(self, df):
+        return _to_real_id(self.predict_proba_first(df))

@@ -227,3 +227,52 @@ def word_diff_features(text_a: str, text_b: str, counts: Counter) -> dict:
 def word_diff_table(df: pd.DataFrame, counts: Counter) -> pd.DataFrame:
     return pd.DataFrame([word_diff_features(a, b, counts) for a, b in zip(df["text_1"], df["text_2"])],
                         index=df.index)
+
+
+# ----------------------------------------------------------------------------
+# Assignment 2: sentence embeddings (meaning vectors)
+# ----------------------------------------------------------------------------
+EMB_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+
+
+def compute_text_embeddings(splits: dict, cache_path: str, model_name: str = EMB_MODEL,
+                            model=None, batch_size: int = 32) -> dict:
+    """Encode every text of every split into a fixed-size "meaning" vector and cache it.
+
+    Uses a pre-trained sentence encoder (default: all-MiniLM-L6-v2, 384 dimensions,
+    ~90 MB). Vectors are L2-normalised, so the dot product of two vectors is their
+    cosine similarity. The model reads at most its first 256 word pieces of a text.
+
+    Returns a dict with arrays "split", "id", "file_no" and "emb" (n_texts x dim),
+    saved as a compressed .npz file in data/ (not committed).
+    """
+    import os
+
+    if os.path.exists(cache_path):
+        z = np.load(cache_path, allow_pickle=False)
+        return {k: z[k] for k in z.files}
+    if model is None:
+        from sentence_transformers import SentenceTransformer
+        model = SentenceTransformer(model_name, device="cpu")
+    keys, texts = [], []
+    for split, df in splits.items():
+        for _, r in df.iterrows():
+            for k in (1, 2):
+                keys.append((split, int(r["id"]), k))
+                texts.append(r[f"text_{k}"])
+    emb = model.encode(texts, batch_size=batch_size, show_progress_bar=True,
+                       normalize_embeddings=True, convert_to_numpy=True)
+    store = {"split": np.array([k[0] for k in keys]), "id": np.array([k[1] for k in keys]),
+             "file_no": np.array([k[2] for k in keys]), "emb": np.asarray(emb, dtype=np.float32)}
+    os.makedirs(os.path.dirname(cache_path) or ".", exist_ok=True)
+    np.savez_compressed(cache_path, **store)
+    return store
+
+
+def pair_embeddings(df: pd.DataFrame, store: dict, split: str):
+    """Return (E1, E2): the embedding of text_1 and text_2 for every row of df, in order."""
+    index = {(s, int(i), int(f)): n for n, (s, i, f) in
+             enumerate(zip(store["split"], store["id"], store["file_no"]))}
+    e1 = np.stack([store["emb"][index[(split, int(i), 1)]] for i in df["id"]])
+    e2 = np.stack([store["emb"][index[(split, int(i), 2)]] for i in df["id"]])
+    return e1, e2
