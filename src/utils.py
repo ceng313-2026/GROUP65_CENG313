@@ -134,10 +134,10 @@ def compute_lm_scores(splits: dict, cache_path: str, model_name: str = "gpt2",
     on the next run.
     """
     import os
-    from tqdm.auto import tqdm
 
     if os.path.exists(cache_path):
         return pd.read_csv(cache_path)
+    from tqdm.auto import tqdm
     if model is None:
         tokenizer, model = load_causal_lm(model_name)
     rows = []
