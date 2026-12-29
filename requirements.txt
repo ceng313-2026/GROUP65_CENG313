@@ -7,3 +7,4 @@ kaggle>=1.6
 torch>=2.4
 transformers>=4.40
 tqdm>=4.65
+sentence-transformers>=3.0
